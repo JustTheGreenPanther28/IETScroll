@@ -1,4 +1,4 @@
-name: IETScroll controlled load test
+name: IETScroll API load test
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   load-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -21,16 +21,18 @@ jobs:
       - name: Set up k6
         uses: grafana/setup-k6-action@v1
 
-      - name: Run staged load test (100 → 250 → 500 → 1,000 → 1,500 → 2,000 VUs)
+      - name: Run staged authenticated read-only API load test (100 to 2,000 VUs)
         run: k6 run loadtest/health-load-test.js
         env:
           BASE_URL: https://student-community-platform-ietscroll.onrender.com
+          LOAD_TEST_EMAIL: ${{ secrets.LOAD_TEST_EMAIL }}
+          LOAD_TEST_PASSWORD: ${{ secrets.LOAD_TEST_PASSWORD }}
 
       - name: Upload k6 measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ietscroll-k6-results
+          name: ietscroll-api-k6-results
           path: k6-summary.json
           if-no-files-found: warn
           retention-days: 14
