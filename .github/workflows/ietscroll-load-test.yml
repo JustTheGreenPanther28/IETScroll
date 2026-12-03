@@ -1,0 +1,36 @@
+name: IETScroll controlled load test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ietscroll-live-load-test
+  cancel-in-progress: false
+
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run staged load test (10 → 25 → 50 → 100 VUs)
+        run: k6 run loadtest/health-load-test.js
+        env:
+          BASE_URL: https://student-community-platform-ietscroll.onrender.com
+
+      - name: Upload k6 measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ietscroll-k6-results
+          path: k6-summary.json
+          if-no-files-found: warn
+          retention-days: 14
