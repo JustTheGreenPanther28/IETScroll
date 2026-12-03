@@ -25,6 +25,9 @@ public interface FoundItemRepository extends JpaRepository<FoundItemEntity, Inte
     @Query(value = "SELECT COUNT(*) FROM found_item WHERE contact_to = ?1", nativeQuery = true)
     int countTotalByUser(String email);
 
+    @Query(value = "SELECT contact_to, COUNT(*) FROM found_item WHERE contact_to IN (:emails) GROUP BY contact_to", nativeQuery = true)
+    List<Object[]> countTotalByUsers(@Param("emails") List<String> emails);
+
     @Query(value = "SELECT * FROM found_item WHERE contact_to = ?1 AND status = 'PENDING'", nativeQuery = true)
     List<FoundItemEntity> findActiveRequestByEmail(String email);
 

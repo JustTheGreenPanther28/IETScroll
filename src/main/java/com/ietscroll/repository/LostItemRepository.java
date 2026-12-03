@@ -48,6 +48,9 @@ public interface LostItemRepository extends JpaRepository<LostItemEntity, Intege
     @Query(value = "SELECT COUNT(*) FROM lost_item WHERE owner_email = :email", nativeQuery = true)
     int countTotalByUser(@Param("email") String email);
 
+    @Query(value = "SELECT owner_email, COUNT(*) FROM lost_item WHERE owner_email IN (:emails) GROUP BY owner_email", nativeQuery = true)
+    List<Object[]> countTotalByUsers(@Param("emails") List<String> emails);
+
     Page<LostItemEntity> findByStatus(LostItemStatus status, Pageable pageable);
 
     long countByStatus(LostItemStatus status);

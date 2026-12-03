@@ -1,6 +1,8 @@
 package com.ietscroll.service.impl;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,10 +31,15 @@ import com.ietscroll.service.AdminService;
 @Service
 public class AdminServiceImpl implements AdminService {
 
+    private static final long ANALYTICS_CACHE_TTL_MS = 30_000L;
+
     private final UserRepository userRepository;
     private final LostItemRepository lostItemRepository;
     private final FoundItemRepository foundItemRepository;
     private final TeamRepository teamRepository;
+
+    private volatile AdminAnalyticsDTO cachedAnalytics;
+    private volatile long analyticsCacheExpiresAtMs;
 
     public AdminServiceImpl(UserRepository userRepository,
                             LostItemRepository lostItemRepository,
@@ -45,8 +52,24 @@ public class AdminServiceImpl implements AdminService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<UserAuditDTO> searchUsers(String query, PrivilegeClass privilege, Boolean isBlocked, Pageable pageable) {
         Page<UserEntity> page = userRepository.searchUsers(query, privilege, isBlocked, pageable);
+        List<String> emails = page.getContent().stream()
+                .map(UserEntity::getEmail)
+                .filter(email -> email != null && !email.isEmpty())
+                .toList();
+
+        Map<String, Integer> lostCounts = emails.isEmpty()
+                ? Collections.emptyMap()
+                : toCountMap(lostItemRepository.countTotalByUsers(emails));
+        Map<String, Integer> foundCounts = emails.isEmpty()
+                ? Collections.emptyMap()
+                : toCountMap(foundItemRepository.countTotalByUsers(emails));
+        Map<String, Integer> teamCounts = emails.isEmpty()
+                ? Collections.emptyMap()
+                : toCountMap(teamRepository.countTotalByUsers(emails));
+
         return page.map(user -> {
             UserAuditDTO dto = new UserAuditDTO();
             dto.setUserId(user.getUserId());
@@ -64,9 +87,9 @@ public class AdminServiceImpl implements AdminService {
             dto.setLastLogoutAt(user.getLastLogoutAt());
             dto.setCreatedAt(user.getCreatedAt());
 
-            dto.setLostItemsCount(lostItemRepository.countTotalByUser(user.getEmail()));
-            dto.setFoundItemsCount(foundItemRepository.countTotalByUser(user.getEmail()));
-            dto.setTeamsCreatedCount(teamRepository.countByCreatedBy_Email(user.getEmail()));
+            dto.setLostItemsCount(lostCounts.getOrDefault(user.getEmail(), 0));
+            dto.setFoundItemsCount(foundCounts.getOrDefault(user.getEmail(), 0));
+            dto.setTeamsCreatedCount(teamCounts.getOrDefault(user.getEmail(), 0));
             return dto;
         });
     }
@@ -160,26 +183,51 @@ public class AdminServiceImpl implements AdminService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public AdminAnalyticsDTO getAnalytics() {
-        AdminAnalyticsDTO dto = new AdminAnalyticsDTO();
-        long totalUsers = userRepository.count();
-        long blockedUsers = userRepository.countByIsBlocked(true);
-        dto.setTotalUsers(totalUsers);
-        dto.setBlockedUsers(blockedUsers);
-        dto.setActiveUsers(totalUsers - blockedUsers);
+        long now = System.currentTimeMillis();
+        AdminAnalyticsDTO snapshot = cachedAnalytics;
+        if (snapshot != null && now < analyticsCacheExpiresAtMs) {
+            return snapshot;
+        }
+        synchronized (this) {
+            now = System.currentTimeMillis();
+            if (cachedAnalytics != null && now < analyticsCacheExpiresAtMs) {
+                return cachedAnalytics;
+            }
+            AdminAnalyticsDTO dto = new AdminAnalyticsDTO();
+            long totalUsers = userRepository.count();
+            long blockedUsers = userRepository.countByIsBlocked(true);
+            dto.setTotalUsers(totalUsers);
+            dto.setBlockedUsers(blockedUsers);
+            dto.setActiveUsers(totalUsers - blockedUsers);
 
-        dto.setTotalLostReports(lostItemRepository.count());
-        dto.setTotalFoundReports(foundItemRepository.count());
-        dto.setTotalTeamsCreated(teamRepository.count());
+            dto.setTotalLostReports(lostItemRepository.count());
+            dto.setTotalFoundReports(foundItemRepository.count());
+            dto.setTotalTeamsCreated(teamRepository.count());
 
-        LocalDateTime thirtyDaysAgo = LocalDateTime.now().minusDays(30);
+            LocalDateTime thirtyDaysAgo = LocalDateTime.now().minusDays(30);
 
-        dto.setUserGrowth(toMap(userRepository.getUserGrowthTimeline(thirtyDaysAgo)));
-        dto.setLostReportsGrowth(toMap(lostItemRepository.getLostItemTimeline(thirtyDaysAgo)));
-        dto.setFoundReportsGrowth(toMap(foundItemRepository.getFoundItemTimeline(thirtyDaysAgo)));
-        dto.setTeamCreationGrowth(toMap(teamRepository.getTeamTimeline(thirtyDaysAgo)));
+            dto.setUserGrowth(toMap(userRepository.getUserGrowthTimeline(thirtyDaysAgo)));
+            dto.setLostReportsGrowth(toMap(lostItemRepository.getLostItemTimeline(thirtyDaysAgo)));
+            dto.setFoundReportsGrowth(toMap(foundItemRepository.getFoundItemTimeline(thirtyDaysAgo)));
+            dto.setTeamCreationGrowth(toMap(teamRepository.getTeamTimeline(thirtyDaysAgo)));
 
-        return dto;
+            cachedAnalytics = dto;
+            analyticsCacheExpiresAtMs = System.currentTimeMillis() + ANALYTICS_CACHE_TTL_MS;
+            return dto;
+        }
+    }
+
+    private Map<String, Integer> toCountMap(List<Object[]> rows) {
+        Map<String, Integer> map = new HashMap<>();
+        if (rows == null) return map;
+        for (Object[] row : rows) {
+            if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                map.put(row[0].toString(), ((Number) row[1]).intValue());
+            }
+        }
+        return map;
     }
 
     private Map<String, Long> toMap(List<Object[]> rows) {

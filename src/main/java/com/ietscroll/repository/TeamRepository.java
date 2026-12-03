@@ -24,6 +24,9 @@ public interface TeamRepository extends JpaRepository<Team, Integer> {
 
     int countByCreatedBy_Email(String email);
 
+    @Query(value = "SELECT created_by, COUNT(*) FROM team_finder WHERE created_by IN (:emails) GROUP BY created_by", nativeQuery = true)
+    List<Object[]> countTotalByUsers(@Param("emails") List<String> emails);
+
     @Modifying
     @Transactional
     @Query(value = "UPDATE team_finder SET status='CLOSED' WHERE status='OPEN' AND created_by=?1", nativeQuery = true)
