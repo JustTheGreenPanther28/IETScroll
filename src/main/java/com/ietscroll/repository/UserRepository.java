@@ -1,6 +1,7 @@
 package com.ietscroll.repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -17,6 +18,8 @@ import com.ietscroll.general.enums.PrivilegeClass;
 public interface UserRepository extends JpaRepository<UserEntity, Integer> {
 
 	UserEntity findByEmail(String email);
+
+	List<UserEntity> findByEmailIn(Collection<String> emails);
 
 	UserEntity findByEmailIgnoreCase(String email);
 

@@ -30,6 +30,7 @@ import com.ietscroll.response.TeamResponse;
 import com.ietscroll.service.SpamProtectionService;
 import com.ietscroll.service.TeamService;
 import com.ietscroll.service.UserActivityLogService;
+import com.ietscroll.util.SimpleTtlCache;
 
 @Service
 public class TeamServiceImpl implements TeamService {
@@ -41,6 +42,7 @@ public class TeamServiceImpl implements TeamService {
 	private final UserRepository userRepo;
 	private final ModelMapper modelMapper;
 	private final UserActivityLogService activityLogService;
+	private final SimpleTtlCache<String, Page<TeamResponse>> activeTeamsCache = new SimpleTtlCache<>(10_000L);
 
 	public TeamServiceImpl(TeamRepository teamRepo, SkillRepository skillRepository,
 			SpamProtectionService spamProtectionService, UserRepository userRepo,
@@ -104,6 +106,7 @@ public class TeamServiceImpl implements TeamService {
 		teamEntity.setNeededSkills(neededSkills);
 
 		Team createdTeam = teamRepo.save(teamEntity);
+		activeTeamsCache.clear();
 
 		activityLogService.logActivity(ownerEmail, "TEAM", team.getPurpose(), "UPLOADED", "Team created and publicly open for applications.");
 
@@ -130,6 +133,7 @@ public class TeamServiceImpl implements TeamService {
 			throw new BadRequestException("Invalid credentials");
 		}
 		int result = teamRepo.closeTeam(ownerEmail);
+		if (result == 1) activeTeamsCache.clear();
 		return result == 1 ? Result.SUCCESS : Result.FAILED;
 	}
 
@@ -141,11 +145,13 @@ public class TeamServiceImpl implements TeamService {
 			throw new BadRequestException("Team size should not less than zero and higher than twenty");
 		}
 		int count = teamRepo.updateTeamSize(ownerEmail, teamSize);
+		if (count == 1) activeTeamsCache.clear();
 
 		return count == 1 ? Result.SUCCESS : Result.FAILED;
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public TeamResponse getTeamById(UUID publicId) {
 		if (publicId == null || publicId.toString().isBlank()) {
 			throw new BadRequestException("Invalid Id");
@@ -173,34 +179,38 @@ public class TeamServiceImpl implements TeamService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public Page<TeamResponse> getActiveTeams(int page, int size) {
-		Pageable pageable = PageRequest.of(page, size);
+		return activeTeamsCache.getOrCompute(page + ":" + size, () -> {
+			Pageable pageable = PageRequest.of(page, size);
 
-		Page<Team> teams = teamRepo.findByStatusAndPrivacy(TeamStatus.OPEN, Privacy.PUBLIC, pageable);
+			Page<Team> teams = teamRepo.findByStatusAndPrivacy(TeamStatus.OPEN, Privacy.PUBLIC, pageable);
 
-		if (teams == null) {
-			throw new ResourceNotFoundException("No active teams rightnow");
-		}
-		return teams.map(team -> {
-			TeamResponse teamResponse = new TeamResponse();
-			teamResponse.setCreatedBy(team.getCreatedBy().getEmail());
-			teamResponse.setCreatedAt(team.getCreatedAt());
-			teamResponse.setMaxMember(team.getMaxMember());
-			teamResponse.setCurrentMember(team.getCurrentMember());
-			teamResponse.setPublicId(team.getPublicId());
-			teamResponse.setPurpose(team.getPurpose());
-			teamResponse.setStatus(team.getStatus());
-			teamResponse.setPrivacy(team.getPrivacy());
-			if (team.getCreatedBy() != null && team.getCreatedBy().getPrivilegeClass() != null) {
-				teamResponse.setCreatorPrivilege(team.getCreatedBy().getPrivilegeClass().name());
-			} else {
-				teamResponse.setCreatorPrivilege("NORMAL");
+			if (teams == null) {
+				throw new ResourceNotFoundException("No active teams rightnow");
 			}
-			return teamResponse;
+			return teams.map(team -> {
+				TeamResponse teamResponse = new TeamResponse();
+				teamResponse.setCreatedBy(team.getCreatedBy().getEmail());
+				teamResponse.setCreatedAt(team.getCreatedAt());
+				teamResponse.setMaxMember(team.getMaxMember());
+				teamResponse.setCurrentMember(team.getCurrentMember());
+				teamResponse.setPublicId(team.getPublicId());
+				teamResponse.setPurpose(team.getPurpose());
+				teamResponse.setStatus(team.getStatus());
+				teamResponse.setPrivacy(team.getPrivacy());
+				if (team.getCreatedBy() != null && team.getCreatedBy().getPrivilegeClass() != null) {
+					teamResponse.setCreatorPrivilege(team.getCreatedBy().getPrivilegeClass().name());
+				} else {
+					teamResponse.setCreatorPrivilege("NORMAL");
+				}
+				return teamResponse;
+			});
 		});
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public TeamResponse getMyTeamDetails(String onwerEmail) {
 
 		Team team = teamRepo.findByStatusAndCreatedBy_Email(TeamStatus.OPEN, onwerEmail);

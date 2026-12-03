@@ -25,6 +25,7 @@ import com.ietscroll.response.Result;
 import com.ietscroll.security.Role;
 import com.ietscroll.service.OTPService;
 import com.ietscroll.service.UserService;
+import com.ietscroll.util.SimpleTtlCache;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -37,6 +38,7 @@ public class UserServiceImpl implements UserService {
 	private final OTPService otpService;
 	private final ModelMapper modelMapper;
 	private final BCryptPasswordEncoder encoder;
+	private final SimpleTtlCache<String, UserDTO> userProfileCache = new SimpleTtlCache<>(10_000L);
 	@Value("${server.admin.email}") 
 	private String adminEmail;
 
@@ -112,16 +114,19 @@ public class UserServiceImpl implements UserService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public UserDTO getUserByEmail(@NotNull @Email @NotBlank String email) {
 		if (email == null) {
 			throw new BadRequestException("Email is required");
 		}
 		String cleanEmail = email.trim().toLowerCase();
-		UserEntity user = userRepo.findByEmailIgnoreCase(cleanEmail);
-		if (user == null) {
-			throw new ResourceNotFoundException("User doesn't exist");
-		}
-		return modelMapper.map(user, UserDTO.class);
+		return userProfileCache.getOrCompute(cleanEmail, () -> {
+			UserEntity user = userRepo.findByEmailIgnoreCase(cleanEmail);
+			if (user == null) {
+				throw new ResourceNotFoundException("User doesn't exist");
+			}
+			return modelMapper.map(user, UserDTO.class);
+		});
 	}
 
 	@Override
@@ -140,6 +145,7 @@ public class UserServiceImpl implements UserService {
 
 		user.setUsername(newUsername);
 		userRepo.save(user);
+		userProfileCache.invalidate(cleanEmail);
 
 		return Result.SUCCESS;
 	}
@@ -156,6 +162,7 @@ public class UserServiceImpl implements UserService {
 
 		user.setFullName(newFullName);
 		userRepo.save(user);
+		userProfileCache.invalidate(cleanEmail);
 
 		return Result.SUCCESS;
 	}

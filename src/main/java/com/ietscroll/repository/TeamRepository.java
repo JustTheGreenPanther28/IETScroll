@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -52,11 +53,13 @@ public interface TeamRepository extends JpaRepository<Team, Integer> {
     @Query(value = "UPDATE team_finder SET max_member = ?2 WHERE status='OPEN' AND created_by=?1", nativeQuery = true)
     int updateTeamSize(String email, int teamSize);
 
+    @EntityGraph(attributePaths = {"createdBy"})
     Team findByStatusAndCreatedBy_Email(TeamStatus status, String email);
 
     @Query(value="SELECT * FROM team_finder WHERE status='OPEN' AND public_id=?1", nativeQuery=true)
     Team findByPublicId(UUID publicId);
 
+    @EntityGraph(attributePaths = {"createdBy"})
     Page<Team> findByStatusAndPrivacy(TeamStatus status, Privacy privacy, Pageable pageable);
 
     long countByStatus(TeamStatus status);

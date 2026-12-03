@@ -3,9 +3,13 @@ package com.ietscroll.service.impl;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -37,6 +41,7 @@ import com.ietscroll.service.NvidiaVisionService;
 import com.ietscroll.service.SightEngineService;
 import com.ietscroll.service.SpamProtectionService;
 import com.ietscroll.service.UserActivityLogService;
+import com.ietscroll.util.SimpleTtlCache;
 
 @Service
 public class LostItemServiceImpl implements LostItemService {
@@ -51,6 +56,7 @@ public class LostItemServiceImpl implements LostItemService {
 	private final NvidiaVisionService nvidiaVisionService;
 	private final UserActivityLogService activityLogService;
 	private final Executor moderationExecutor;
+	private final SimpleTtlCache<String, PagedResponseDTO<LostItemResponse>> feedCache = new SimpleTtlCache<>(10_000L);
 
 	public LostItemServiceImpl(
 			LostItemRepository lostItemRepo,
@@ -173,6 +179,7 @@ public class LostItemServiceImpl implements LostItemService {
 		lostItem.setCreatedAt(LocalDateTime.now());
 
 		lostItemRepo.save(lostItem);
+		feedCache.clear();
 
 		activityLogService.logActivity(email, "LOST", itemName, "UPLOADED", "Item successfully verified and listed publicly. Location: " + location);
 
@@ -180,6 +187,7 @@ public class LostItemServiceImpl implements LostItemService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public List<LostItemDTO> getMyLostItems(String email) {
 
 		List<LostItemEntity> lostItems = lostItemRepo.findActiveRequestByEmail(email);
@@ -215,32 +223,43 @@ public class LostItemServiceImpl implements LostItemService {
 		if (rowsChanged == 0) {
 			return Result.FAILED;
 		}
+		feedCache.clear();
 		return Result.SUCCESS;
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public PagedResponseDTO<LostItemResponse> getAllLostItems(int page, int size) {
-		Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
-		Page<LostItemResponse> mapped = lostItemRepo.findByStatus(LostItemStatus.OPEN, pageable).map(lostItem -> {
-			LostItemResponse response = new LostItemResponse();
-			response.setPublicIdOfLostRequest(lostItem.getPublicIdOfLostRequest());
-			response.setLostItemname(lostItem.getLostItemname());
-			response.setImageURLOfItem(lostItem.getImageURL());
-			response.setPredictedLocation(lostItem.getPredictedLocation());
-			response.setDescription(lostItem.getDescription());
-			response.setPrize(lostItem.getPrize());
-			response.setCreatedAt(lostItem.getCreatedAt());
-			response.setContactTo(lostItem.getOwnerEmail());
+		return feedCache.getOrCompute(page + ":" + size, () -> {
+			Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+			Page<LostItemEntity> itemPage = lostItemRepo.findByStatus(LostItemStatus.OPEN, pageable);
 
-			UserEntity owner = userRepo.findByEmail(lostItem.getOwnerEmail());
-			if (owner != null && owner.getPrivilegeClass() != null) {
-				response.setOwnerPrivilege(owner.getPrivilegeClass().name());
-			} else {
-				response.setOwnerPrivilege("NORMAL");
+			Set<String> ownerEmails = itemPage.getContent().stream()
+					.map(LostItemEntity::getOwnerEmail)
+					.filter(Objects::nonNull)
+					.collect(Collectors.toSet());
+			Map<String, String> privilegeByEmail = new HashMap<>();
+			if (!ownerEmails.isEmpty()) {
+				for (UserEntity owner : userRepo.findByEmailIn(ownerEmails)) {
+					privilegeByEmail.put(owner.getEmail(),
+							owner.getPrivilegeClass() != null ? owner.getPrivilegeClass().name() : "NORMAL");
+				}
 			}
 
-			return response;
+			Page<LostItemResponse> mapped = itemPage.map(lostItem -> {
+				LostItemResponse response = new LostItemResponse();
+				response.setPublicIdOfLostRequest(lostItem.getPublicIdOfLostRequest());
+				response.setLostItemname(lostItem.getLostItemname());
+				response.setImageURLOfItem(lostItem.getImageURL());
+				response.setPredictedLocation(lostItem.getPredictedLocation());
+				response.setDescription(lostItem.getDescription());
+				response.setPrize(lostItem.getPrize());
+				response.setCreatedAt(lostItem.getCreatedAt());
+				response.setContactTo(lostItem.getOwnerEmail());
+				response.setOwnerPrivilege(privilegeByEmail.getOrDefault(lostItem.getOwnerEmail(), "NORMAL"));
+				return response;
+			});
+			return PagedResponseDTO.from(mapped);
 		});
-		return PagedResponseDTO.from(mapped);
 	}
 }

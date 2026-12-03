@@ -3,9 +3,13 @@ package com.ietscroll.service.impl;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -37,6 +41,7 @@ import com.ietscroll.service.NvidiaVisionService;
 import com.ietscroll.service.SightEngineService;
 import com.ietscroll.service.SpamProtectionService;
 import com.ietscroll.service.UserActivityLogService;
+import com.ietscroll.util.SimpleTtlCache;
 
 @Service
 public class FoundItemServiceImpl implements FoundItemService {
@@ -49,6 +54,7 @@ public class FoundItemServiceImpl implements FoundItemService {
 	private final NvidiaVisionService nvidiaVisionService;
 	private final UserActivityLogService activityLogService;
 	private final Executor moderationExecutor;
+	private final SimpleTtlCache<String, PagedResponseDTO<FoundItemResponse>> feedCache = new SimpleTtlCache<>(10_000L);
 
 	private static final List<String> ALLOWED_TYPES = List.of("image/jpeg", "image/png", "image/webp", "image/gif");
 
@@ -72,6 +78,7 @@ public class FoundItemServiceImpl implements FoundItemService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public List<FoundItemDTO> getMyFoundItems(String email) {
 		List<FoundItemEntity> foundItems = foundItemRepo.findActiveRequestByEmail(email);
 		List<FoundItemDTO> foundItemDTOs = new ArrayList<>();
@@ -190,6 +197,7 @@ public class FoundItemServiceImpl implements FoundItemService {
 		foundItemEntity.setCreatedAt(LocalDateTime.now());
 
 		foundItemRepo.save(foundItemEntity);
+		feedCache.clear();
 
 		activityLogService.logActivity(email, "FOUND", itemName, "UPLOADED", "Item successfully verified and listed publicly. Location: " + location);
 
@@ -197,31 +205,39 @@ public class FoundItemServiceImpl implements FoundItemService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public PagedResponseDTO<FoundItemResponse> getAllFoundItems(int page, int size) {
-		Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+		return feedCache.getOrCompute(page + ":" + size, () -> {
+			Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+			Page<FoundItemEntity> itemPage = foundItemRepo.findByStatus(FoundItemStatus.PENDING, pageable);
 
-		Page<FoundItemResponse> mapped = foundItemRepo.findByStatus(FoundItemStatus.PENDING, pageable)
-				.map(foundItemEntity -> {
-					FoundItemResponse response = new FoundItemResponse();
-					response.setPublicIdOfFoundItem(foundItemEntity.getPublicIdOfFoundItem());
-					response.setFoundItemName(foundItemEntity.getFoundItemName());
-					response.setDescription(foundItemEntity.getDescription());
-					response.setImageURL(foundItemEntity.getImageURL());
-					response.setPredictedLocation(foundItemEntity.getPredictedLocation());
-					response.setCreatedAt(foundItemEntity.getCreatedAt());
-					response.setContactTo(foundItemEntity.getContactTo());
+			Set<String> reporterEmails = itemPage.getContent().stream()
+					.map(FoundItemEntity::getContactTo)
+					.filter(Objects::nonNull)
+					.collect(Collectors.toSet());
+			Map<String, String> privilegeByEmail = new HashMap<>();
+			if (!reporterEmails.isEmpty()) {
+				for (UserEntity reporter : userRepo.findByEmailIn(reporterEmails)) {
+					privilegeByEmail.put(reporter.getEmail(),
+							reporter.getPrivilegeClass() != null ? reporter.getPrivilegeClass().name() : "NORMAL");
+				}
+			}
 
-					UserEntity reporter = userRepo.findByEmail(foundItemEntity.getContactTo());
-					if (reporter != null && reporter.getPrivilegeClass() != null) {
-						response.setReporterPrivilege(reporter.getPrivilegeClass().name());
-					} else {
-						response.setReporterPrivilege("NORMAL");
-					}
+			Page<FoundItemResponse> mapped = itemPage.map(foundItemEntity -> {
+				FoundItemResponse response = new FoundItemResponse();
+				response.setPublicIdOfFoundItem(foundItemEntity.getPublicIdOfFoundItem());
+				response.setFoundItemName(foundItemEntity.getFoundItemName());
+				response.setDescription(foundItemEntity.getDescription());
+				response.setImageURL(foundItemEntity.getImageURL());
+				response.setPredictedLocation(foundItemEntity.getPredictedLocation());
+				response.setCreatedAt(foundItemEntity.getCreatedAt());
+				response.setContactTo(foundItemEntity.getContactTo());
+				response.setReporterPrivilege(privilegeByEmail.getOrDefault(foundItemEntity.getContactTo(), "NORMAL"));
+				return response;
+			});
 
-					return response;
-				});
-
-		return PagedResponseDTO.from(mapped);
+			return PagedResponseDTO.from(mapped);
+		});
 	}
 
 	@Override
@@ -237,6 +253,7 @@ public class FoundItemServiceImpl implements FoundItemService {
 		if (rowsChanged == 0) {
 			return Result.FAILED;
 		}
+		feedCache.clear();
 		return Result.SUCCESS;
 	}
 }
