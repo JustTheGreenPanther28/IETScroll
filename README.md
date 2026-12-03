@@ -113,6 +113,74 @@ It is a modular monolith. Static files live in `src/main/resources/static` and a
 
 **Request flow for a lost/found post:** validate input and limits, then run text and vision moderation in parallel (depth depends on the user's privilege tier), then Sightengine, then Cloudinary upload, then save and log.
 
+
+## Performance & load testing
+
+IETScroll includes a reproducible, authenticated k6 API load test and has also been exercised with additional manually configured student/admin traffic mixes.
+
+### Performance work in the current code
+
+Recent backend changes target database work and repeated reads on frequently used endpoints:
+
+- Lost-item and found-item feed responses use a **10-second, in-memory TTL cache**. Reporter privilege data is fetched in batches for the page instead of issuing a separate user lookup for every row. Feed caches are cleared when reports are created or closed.
+- User profile reads use a **10-second, in-memory TTL cache**, invalidated when the profile name or username is changed.
+- Admin analytics uses a **30-second cache** to avoid recalculating totals and 30-day growth series on every request.
+- Admin user search calculates lost-item, found-item, and team counts in batched repository queries rather than per-user count queries.
+- Team repository reads use entity graphs for the creator where needed to reduce repeated lazy-loading queries.
+
+These are process-local caches: they are not shared across multiple application instances and are cleared when the process restarts. They reduce repeated database work; they do not remove the need for adequate CPU, memory, database capacity, or connection-pool sizing.
+
+### Automated k6 workflow
+
+The repository contains:
+
+- Test script: [`loadtest/health-load-test.js`](loadtest/health-load-test.js)
+- GitHub Actions workflow: [`.github/workflows/ietscroll-load-test.yml`](.github/workflows/ietscroll-load-test.yml)
+
+The workflow is manually triggered from GitHub Actions and runs an authenticated, read-only browsing scenario against the configured deployment. It:
+
+1. Logs in once using the `LOAD_TEST_EMAIL` and `LOAD_TEST_PASSWORD` repository secrets.
+2. Reuses the returned JWT to call the lost-items feed, found-items feed, public teams feed, current-user profile, and activity-history endpoints.
+3. Ramps through **100, 250, 500, 1,000, 1,500, and 2,000 virtual users**, then ramps down.
+4. Applies abort thresholds of **less than 5% failed HTTP requests** and **p95 latency below 5 seconds**, with a 30-second evaluation delay.
+5. Uploads `k6-summary.json` as the `ietscroll-api-k6-results` workflow artifact for 14 days.
+
+To run it locally, install [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/), then provide a dedicated verified test account:
+
+```bash
+# Bash
+export BASE_URL="https://student-community-platform-ietscroll.onrender.com"
+export LOAD_TEST_EMAIL="your-test-account@example.com"
+export LOAD_TEST_PASSWORD="your-test-account-password"
+k6 run loadtest/health-load-test.js
+```
+
+On Windows PowerShell, set the same variables with `$env:BASE_URL`, `$env:LOAD_TEST_EMAIL`, and `$env:LOAD_TEST_PASSWORD` before running `k6 run loadtest/health-load-test.js`.
+
+Use a dedicated test account and a deployment you are authorized to load test. The committed workflow is read-only after login; do not point stress tests at third-party systems.
+
+### Recorded production stress-test snapshot
+
+The following is a **separate manually configured run**, not the default staged profile in the committed workflow. It used a **3-second think time** and a **550-VU mix of 500 Student + 50 Admin virtual users** against the Render deployment.
+
+| Metric | Recorded result |
+|---|---:|
+| Maximum concurrent virtual users | 550 (500 Student + 50 Admin) |
+| HTTP requests | 1,860 |
+| Successful HTTP 2xx responses | 1,130 (10.92 successful responses/s) |
+| k6 checks passed | 60.75% |
+| Average response latency | 11.88 s |
+| Median / p95 latency | 12.37 s / 20.00 s |
+| Timeouts | 620 |
+| HTTP 5xx responses | 110 |
+| HTTP 429 responses | 0 |
+| Student scenario failure rate | 37.75% (627/1,661) |
+| Admin scenario failure rate | 51.76% (103/199) |
+
+In the recorded comparison, the earlier 500-VU baseline had 40.41% checks passed and 7.20 successful 2xx responses per second. The later 550-VU run recorded 60.75% checks passed and 10.92 successful 2xx responses per second. These are observed run results, not a guarantee of production capacity; test profiles and request mixes should be considered when comparing runs.
+
+The tested website was running on Render's free-tier instance, reported for this deployment as providing **512 MB RAM and limited compute resources**. The application served a substantial amount of concurrent read traffic under that constraint, but the timeouts and 5xx responses show that the run was **not a fully successful 550-user capacity test**. A higher-capacity instance with more RAM and CPU may improve throughput and latency, but this needs to be verified with repeatable tests after upgrading. The successful 2xx rate above is not the total attempted request rate.
+
 ## Repository structure
 
 ```text
@@ -269,7 +337,7 @@ These come from reading the source at the time of writing; none were reproduced 
 - `recordView` loads every lost or found item with `findAll()` and filters in memory; list endpoints also look up the poster once per row.
 - `acceptMember` checks capacity and then increments without locking, so concurrent accepts can overshoot. `TeamStatus.FULL` is never set.
 - Schema management relies on `ddl-auto=update` plus DDL run at every startup; consider migrations (Flyway or Liquibase).
-- No tests exist (`src/test` is absent and the test starter is not a dependency).
+- No Java unit or integration test suite currently exists (`src/test` is absent and the Spring Boot test starter is not a dependency). The repository does include a separate k6 load-test script and GitHub Actions workflow; these exercise live HTTP endpoints and do not replace automated code-level tests.
 - `@EnableScheduling` has nothing scheduled, and `spring-boot-starter-websocket` sits in `dependencyManagement` without being a dependency.
 
 ## Contributing
